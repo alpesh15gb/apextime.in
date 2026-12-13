@@ -24,6 +24,26 @@ const nearestFence = (fences, lat, lng) => {
     return best;
 };
 
+// Checks the device position against the employee's allowed sites and reports it through setGeoCheck.
+async function runLocationCheck(info, setGeoCheck) {
+    if (!info?.enforced) return;
+    setGeoCheck({ checking: true });
+    try {
+        const pos = await getPosition();
+        const best = nearestFence(info.fences, pos.coords.latitude, pos.coords.longitude);
+        setGeoCheck({
+            checking: false,
+            inside: best?.inside,
+            distance: best?.distance,
+            fenceName: best?.fence?.name,
+            radius: best?.fence?.radius,
+            accuracy: pos.coords.accuracy,
+        });
+    } catch (e) {
+        setGeoCheck({ checking: false, error: e.code === 1 ? 'Location permission is off. Allow location access to punch.' : 'Could not get your location. Make sure GPS is on.' });
+    }
+}
+
 export default function EmployeePortal() {
     const { user, logout } = useAuth();
     const navigate = useNavigate();
@@ -40,24 +60,7 @@ export default function EmployeePortal() {
     const [geoInfo, setGeoInfo] = useState(null); // { mode, enforced, exempt, fences }
     const [geoCheck, setGeoCheck] = useState(null); // { checking, inside, distance, fenceName, radius, accuracy, error }
 
-    const checkLocation = async (info = geoInfo) => {
-        if (!info?.enforced) return;
-        setGeoCheck({ checking: true });
-        try {
-            const pos = await getPosition();
-            const best = nearestFence(info.fences, pos.coords.latitude, pos.coords.longitude);
-            setGeoCheck({
-                checking: false,
-                inside: best?.inside,
-                distance: best?.distance,
-                fenceName: best?.fence?.name,
-                radius: best?.fence?.radius,
-                accuracy: pos.coords.accuracy,
-            });
-        } catch (e) {
-            setGeoCheck({ checking: false, error: e.code === 1 ? 'Location permission is off. Allow location access to punch.' : 'Could not get your location. Make sure GPS is on.' });
-        }
-    };
+    const checkLocation = (info = geoInfo) => runLocationCheck(info, setGeoCheck);
 
     useEffect(() => {
         const timer = setInterval(() => setCurrentTime(dayjs()), 1000);
@@ -67,7 +70,7 @@ export default function EmployeePortal() {
     useEffect(() => {
         loadDashboard();
         api.get('/leave/types').then(r => setLeaveTypes(r.data)).catch(() => { });
-        api.get('/portal/geofence').then(r => { setGeoInfo(r.data); checkLocation(r.data); }).catch(() => { });
+        api.get('/portal/geofence').then(r => { setGeoInfo(r.data); runLocationCheck(r.data, setGeoCheck); }).catch(() => { });
     }, []);
 
     const loadDashboard = () => {

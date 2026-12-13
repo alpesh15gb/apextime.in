@@ -1234,13 +1234,18 @@ export default function Reports() {
 
     const exportApprovalsExcel = () => {
         if (!approvalData) return;
-        const exportData = approvalData.map(({ geofenceStatus, outGeofenceStatus, ...d }) => ({
-            ...d,
-            location: addresses[d.id] || d.location,
-            photoUrl: absoluteMediaUrl(d.photoUrl) || '',
-            outPhotoUrl: absoluteMediaUrl(d.outPhotoUrl) || '',
-            employeePhoto: absoluteMediaUrl(d.employeePhoto) || '',
-        }));
+        const exportData = approvalData.map((row) => {
+            const d = { ...row };
+            delete d.geofenceStatus;
+            delete d.outGeofenceStatus;
+            return {
+                ...d,
+                location: addresses[d.id] || d.location,
+                photoUrl: absoluteMediaUrl(d.photoUrl) || '',
+                outPhotoUrl: absoluteMediaUrl(d.outPhotoUrl) || '',
+                employeePhoto: absoluteMediaUrl(d.employeePhoto) || '',
+            };
+        });
         const ws = XLSX.utils.json_to_sheet(exportData);
         linkifyColumns(ws, ['photoUrl', 'outPhotoUrl', 'employeePhoto']);
         ws['!cols'] = [{ wch: 12 }, { wch: 20 }, { wch: 10 }, { wch: 15 }, { wch: 8 }, { wch: 8 }, { wch: 20 }, { wch: 15 }, { wch: 15 }, { wch: 20 }, { wch: 25 }];
