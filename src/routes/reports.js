@@ -189,6 +189,7 @@ const getAttendanceGridData = async (tenantId, startDate, endDate, departmentId)
             id: emp.id,
             name: `${emp.contact.firstName} ${emp.contact.lastName || ''}`.trim(),
             code: emp.employeeCode,
+            photo: emp.contact.photo || null,
             designation: emp.designation?.name || '-',
             department: emp.department?.name || '-',
             days: {},
@@ -682,8 +683,16 @@ const getAttendanceGridData = async (tenantId, startDate, endDate, departmentId)
             rowData.stats.totalLossOfHoursMs = (rowData.stats.totalLossOfHoursMs || 0) + lossOfHoursMs;
             rowData.stats.totalLateMs += lateMs;
 
+            // Mobile/portal punch evidence (selfies + geo fence result) for photo reports
+            const inEvidence = primaryRecords.find(r => r.meta?.in?.photo_url || r.meta?.photo_url);
+            const outEvidence = [...primaryRecords].reverse().find(r => r.meta?.out?.photo_url);
+
             rowData.days[dayKey] = {
                 date: dayKey,
+                inSelfie: inEvidence ? (inEvidence.meta.in?.photo_url || inEvidence.meta.photo_url) : null,
+                outSelfie: outEvidence ? outEvidence.meta.out.photo_url : null,
+                inGeofence: inEvidence?.meta?.in?.geofence || null,
+                outGeofence: outEvidence?.meta?.out?.geofence || null,
                 dayLabel: currentDay.date(),
                 
                 // Core fields (existing)
@@ -842,9 +851,20 @@ router.get('/approvals', async (req, res, next) => {
             orderBy: { date: 'desc' }
         });
 
+        const describeGeofence = (g) => {
+            if (!g) return '-';
+            if (g.status === 'inside') return `Inside ${g.fence_name}`;
+            if (g.status === 'outside') return `Outside ${g.fence_name} (${g.distance_m} m)`;
+            if (g.status === 'exempt') return 'Exempt';
+            if (g.status === 'no_location') return 'No GPS';
+            return '-';
+        };
+
         const formatted = records.map(r => {
             const lat = r.meta?.in?.latitude || r.meta?.latitude;
             const lng = r.meta?.in?.longitude || r.meta?.longitude;
+            const outLat = r.meta?.out?.latitude;
+            const outLng = r.meta?.out?.longitude;
 
             return {
                 id: r.id,
@@ -859,7 +879,14 @@ router.get('/approvals', async (req, res, next) => {
                 reviewedAt: r.reviewedAt ? time.tz(r.reviewedAt).format('YYYY-MM-DD HH:mm') : '-',
                 remarks: r.remarks || '-',
                 photoUrl: r.meta?.in?.photo_url || r.meta?.photo_url || null,
-                location: lat ? `${lat}, ${lng}` : '-'
+                location: lat ? `${lat}, ${lng}` : '-',
+                geofence: describeGeofence(r.meta?.in?.geofence),
+                geofenceStatus: r.meta?.in?.geofence?.status || null,
+                outPhotoUrl: r.meta?.out?.photo_url || null,
+                outLocation: outLat ? `${outLat}, ${outLng}` : '-',
+                outGeofence: describeGeofence(r.meta?.out?.geofence),
+                outGeofenceStatus: r.meta?.out?.geofence?.status || null,
+                employeePhoto: r.employee.contact.photo || null,
             };
         });
 

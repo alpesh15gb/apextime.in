@@ -86,6 +86,7 @@ app.use('/api/devices', tenantMiddleware, authMiddleware, deviceRoutes);
 app.use('/api/portal', tenantMiddleware, authMiddleware, portalRoutes);
 app.use('/api/reports', tenantMiddleware, authMiddleware, require('./routes/reports'));
 app.use('/api/compoff', tenantMiddleware, authMiddleware, require('./routes/compoff'));
+app.use('/api/geo-fences', tenantMiddleware, authMiddleware, require('./routes/geoFences'));
 
 // Serve React frontend in production
 if (process.env.NODE_ENV === 'production') {

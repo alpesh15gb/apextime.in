@@ -5,6 +5,7 @@ const { v4: uuidv4 } = require('uuid');
 const prisma = require('../lib/prisma');
 const dayjs = require('dayjs');
 const time = require('../lib/time');
+const geo = require('../lib/geoFence');
 
 const fs = require('fs');
 
@@ -19,7 +20,37 @@ const storage = multer.diskStorage({
     destination: (req, file, cb) => cb(null, uploadDir),
     filename: (req, file, cb) => cb(null, `punch_${uuidv4()}${path.extname(file.originalname)}`),
 });
-const upload = multer({ storage, limits: { fileSize: 20 * 1024 * 1024 } });
+const upload = multer({
+    storage,
+    limits: { fileSize: 20 * 1024 * 1024 },
+    fileFilter: (req, file, cb) => {
+        if (file.mimetype.startsWith('image/')) cb(null, true);
+        else cb(Object.assign(new Error('Only image files allowed'), { status: 400 }));
+    },
+});
+
+// Remove a selfie that was saved by multer but belongs to a rejected punch
+function discardUpload(file) {
+    if (file?.path) fs.unlink(file.path, () => { });
+}
+
+// GET /api/portal/geofence - The fences that apply to the signed-in employee
+router.get('/geofence', async (req, res, next) => {
+    try {
+        if (!req.user.employee) return res.status(400).json({ error: 'No employee profile' });
+        const mode = await geo.getTenantMode(req.tenantId);
+        const exempt = !!req.user.employee.geoFenceExempt;
+        const { fences } = (mode === 'off' || exempt)
+            ? { fences: [] }
+            : await geo.getApplicableFences(req.tenantId, req.user.employee.id);
+        res.json({
+            mode,
+            exempt,
+            enforced: mode !== 'off' && !exempt && fences.length > 0,
+            fences: fences.map(f => ({ id: f.id, name: f.name, latitude: f.latitude, longitude: f.longitude, radius: f.radius })),
+        });
+    } catch (error) { next(error); }
+});
 
 // GET /api/portal/dashboard
 router.get('/dashboard', async (req, res, next) => {
@@ -115,7 +146,7 @@ router.post('/punch', upload.single('photo'), async (req, res, next) => {
         }
 
         const employee = req.user.employee;
-        const { latitude, longitude } = req.body;
+        const { latitude, longitude, accuracy } = req.body;
         const now = time.now(); // IST-aware — never server-timezone dependent
         const today = time.utcDate(now.format('YYYY-MM-DD'));
         const photoUrl = req.file ? `/uploads/punches/${req.file.filename}` : null;
@@ -123,9 +154,25 @@ router.post('/punch', upload.single('photo'), async (req, res, next) => {
         if (!photoUrl) {
             return res.status(400).json({ error: 'Selfie is mandatory for attendance punch' });
         }
-        if (!latitude || !longitude || parseFloat(latitude) === 0) {
+        if (!geo.parseCoords(latitude, longitude)) {
+            discardUpload(req.file);
             return res.status(400).json({ error: 'GPS location is mandatory. Please enable location services.' });
         }
+
+        // Geo fence check (server-side; the portal also shows the distance before punching)
+        const geoResult = await geo.evaluatePunchLocation({ tenantId: req.tenantId, employee, latitude, longitude });
+        if (!geoResult.allowed) {
+            discardUpload(req.file);
+            return res.status(403).json({ error: geoResult.message, code: 'OUTSIDE_GEOFENCE', geofence: geo.toMeta(geoResult) });
+        }
+        const location = {
+            photo_url: photoUrl,
+            latitude: parseFloat(latitude),
+            longitude: parseFloat(longitude),
+            accuracy: Number.isFinite(parseFloat(accuracy)) ? Math.round(parseFloat(accuracy)) : null,
+            ip: req.ip,
+            geofence: geo.toMeta(geoResult),
+        };
 
         // Check for open timesheet
         const openTimesheet = await prisma.timesheet.findFirst({
@@ -139,6 +186,7 @@ router.post('/punch', upload.single('photo'), async (req, res, next) => {
         if (openTimesheet) {
             // Clock OUT
             if (dayjs(openTimesheet.inAt).diff(now, 'minute') > -2) {
+                discardUpload(req.file);
                 return res.status(400).json({ error: 'Wait at least 2 minutes before clocking out' });
             }
 
@@ -148,7 +196,7 @@ router.post('/punch', upload.single('photo'), async (req, res, next) => {
                     outAt: now.toDate(),
                     meta: {
                         ...openTimesheet.meta,
-                        out: { photo_url: photoUrl, latitude: parseFloat(latitude || 0), longitude: parseFloat(longitude || 0), ip: req.ip },
+                        out: location,
                     },
                 },
             });
@@ -164,16 +212,18 @@ router.post('/punch', upload.single('photo'), async (req, res, next) => {
                     source: 'mobile',
                     status: 'pending',
                     meta: {
-                        in: { photo_url: photoUrl, latitude: parseFloat(latitude || 0), longitude: parseFloat(longitude || 0), ip: req.ip },
+                        in: location,
                     },
                 },
             });
             type = 'clock_in';
         }
 
+        const outsideNote = geoResult.status === 'outside' ? ` (outside ${geoResult.fenceName}, flagged for review)` : '';
         res.json({
-            message: type === 'clock_in' ? 'Clocked in - pending approval' : 'Clocked out successfully',
+            message: (type === 'clock_in' ? 'Clocked in - pending approval' : 'Clocked out successfully') + outsideNote,
             type,
+            geofence: geo.toMeta(geoResult),
             timesheet: { id: timesheet.id, date: timesheet.date, inAt: timesheet.inAt, outAt: timesheet.outAt, status: timesheet.status },
         });
     } catch (error) { next(error); }

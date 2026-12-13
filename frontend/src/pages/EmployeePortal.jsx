@@ -4,7 +4,25 @@ import { useAuth } from '../context/AuthContext';
 import api from '../lib/api';
 import dayjs from 'dayjs';
 import { fmtIST, fmtDateUTC } from '../lib/time';
-import { Clock, LogOut, CalendarOff, Megaphone, Camera, MapPin, Send } from 'lucide-react';
+import { Clock, LogOut, CalendarOff, Megaphone, Camera, MapPin, Send, RefreshCw } from 'lucide-react';
+import EmployeeAvatar from '../components/EmployeeAvatar';
+import { haversineMeters, formatDistance } from '../lib/media';
+
+const getPosition = () => new Promise((resolve, reject) => {
+    if (!navigator.geolocation) return reject({ code: 2 });
+    navigator.geolocation.getCurrentPosition(resolve, reject, { timeout: 10000, enableHighAccuracy: true, maximumAge: 0 });
+});
+
+// Nearest fence to a point, preferring one we're inside (mirrors the server check)
+const nearestFence = (fences, lat, lng) => {
+    let best = null;
+    for (const f of fences) {
+        const distance = haversineMeters(lat, lng, f.latitude, f.longitude);
+        const inside = distance <= f.radius;
+        if (!best || (inside && !best.inside) || (inside === best.inside && distance < best.distance)) best = { fence: f, distance, inside };
+    }
+    return best;
+};
 
 export default function EmployeePortal() {
     const { user, logout } = useAuth();
@@ -19,6 +37,27 @@ export default function EmployeePortal() {
     const [myAttendance, setMyAttendance] = useState([]);
     const [myLeaves, setMyLeaves] = useState([]);
     const fileInputRef = useRef(null);
+    const [geoInfo, setGeoInfo] = useState(null); // { mode, enforced, exempt, fences }
+    const [geoCheck, setGeoCheck] = useState(null); // { checking, inside, distance, fenceName, radius, accuracy, error }
+
+    const checkLocation = async (info = geoInfo) => {
+        if (!info?.enforced) return;
+        setGeoCheck({ checking: true });
+        try {
+            const pos = await getPosition();
+            const best = nearestFence(info.fences, pos.coords.latitude, pos.coords.longitude);
+            setGeoCheck({
+                checking: false,
+                inside: best?.inside,
+                distance: best?.distance,
+                fenceName: best?.fence?.name,
+                radius: best?.fence?.radius,
+                accuracy: pos.coords.accuracy,
+            });
+        } catch (e) {
+            setGeoCheck({ checking: false, error: e.code === 1 ? 'Location permission is off. Allow location access to punch.' : 'Could not get your location. Make sure GPS is on.' });
+        }
+    };
 
     useEffect(() => {
         const timer = setInterval(() => setCurrentTime(dayjs()), 1000);
@@ -28,6 +67,7 @@ export default function EmployeePortal() {
     useEffect(() => {
         loadDashboard();
         api.get('/leave/types').then(r => setLeaveTypes(r.data)).catch(() => { });
+        api.get('/portal/geofence').then(r => { setGeoInfo(r.data); checkLocation(r.data); }).catch(() => { });
     }, []);
 
     const loadDashboard = () => {
@@ -50,11 +90,12 @@ export default function EmployeePortal() {
     const handlePunch = async () => {
         setPunching(true);
         try {
-            let latitude = 0, longitude = 0;
+            let latitude = 0, longitude = 0, accuracy = null;
             try {
-                const pos = await new Promise((resolve, reject) => navigator.geolocation.getCurrentPosition(resolve, reject, { timeout: 10000, enableHighAccuracy: true }));
+                const pos = await getPosition();
                 latitude = pos.coords.latitude;
                 longitude = pos.coords.longitude;
+                accuracy = pos.coords.accuracy;
             } catch (e) {
                 console.error('GPS error:', e);
                 let msg = 'Failed to get location.';
@@ -70,6 +111,18 @@ export default function EmployeePortal() {
             const formData = new FormData();
             formData.append('latitude', latitude);
             formData.append('longitude', longitude);
+            if (accuracy !== null) formData.append('accuracy', accuracy);
+
+            // Warn before sending if we already know the punch is outside the allowed site
+            if (geoInfo?.enforced && geoInfo.mode === 'block') {
+                const best = nearestFence(geoInfo.fences, latitude, longitude);
+                if (best && !best.inside) {
+                    setGeoCheck({ checking: false, inside: false, distance: best.distance, fenceName: best.fence.name, radius: best.fence.radius, accuracy });
+                    alert(`You are ${formatDistance(best.distance)} from ${best.fence.name}. You can punch only within ${formatDistance(best.fence.radius)} of your work location.`);
+                    setPunching(false);
+                    return;
+                }
+            }
 
             // Try to capture photo from file input
             if (!fileInputRef.current?.files?.[0]) {
@@ -91,7 +144,9 @@ export default function EmployeePortal() {
             loadDashboard();
         } catch (err) {
             console.error(err);
-            alert(`Error: ${err.message}\n${JSON.stringify(err.response?.data || {})}`);
+            if (err.response?.data?.error) alert(err.response.data.error);
+            else alert(`Error: ${err.message}`);
+            if (err.response?.data?.code === 'OUTSIDE_GEOFENCE') checkLocation();
         } finally {
             setPunching(false);
             if (fileInputRef.current) fileInputRef.current.value = '';
@@ -119,7 +174,9 @@ export default function EmployeePortal() {
             {/* Header */}
             <div style={{ background: 'var(--bg-secondary)', borderBottom: '1px solid var(--border)', padding: '14px 20px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                    <div className="sidebar-brand-icon" style={{ width: 32, height: 32, fontSize: 14 }}>AT</div>
+                    {dashboard?.employee?.photo
+                        ? <EmployeeAvatar photo={dashboard.employee.photo} name={dashboard.employee.name} size={36} />
+                        : <div className="sidebar-brand-icon" style={{ width: 32, height: 32, fontSize: 14 }}>AT</div>}
                     <div>
                         <h1 style={{ fontSize: '15px', fontWeight: 700 }}>{dashboard?.employee?.name || user?.username}</h1>
                         <p style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{dashboard?.employee?.department || ''}</p>
@@ -190,6 +247,27 @@ export default function EmployeePortal() {
                                 </label>
                                 <img id="selfie-preview" src="" alt="Selfie Preview" style={{ display: 'none', width: '100px', height: '100px', objectFit: 'cover', borderRadius: '50%', margin: '10px auto', border: '2px solid var(--primary)' }} />
                             </div>
+
+                            {geoInfo?.enforced && (
+                                <div style={{
+                                    margin: '0 auto 16px', maxWidth: 360, padding: '8px 12px', borderRadius: 'var(--radius-sm)', fontSize: 12,
+                                    display: 'flex', alignItems: 'center', gap: 8, justifyContent: 'center',
+                                    border: '1px solid var(--border)',
+                                    color: geoCheck?.error || geoCheck?.inside === false ? 'var(--danger)' : geoCheck?.inside ? 'var(--success)' : 'var(--text-secondary)',
+                                }}>
+                                    <MapPin size={14} />
+                                    <span>
+                                        {!geoCheck || geoCheck.checking ? 'Checking your location...'
+                                            : geoCheck.error ? geoCheck.error
+                                            : geoCheck.inside ? `You're at ${geoCheck.fenceName}`
+                                            : `${formatDistance(geoCheck.distance)} from ${geoCheck.fenceName} (allowed: ${formatDistance(geoCheck.radius)})`}
+                                        {geoCheck?.accuracy > 50 && !geoCheck.error && <span style={{ color: 'var(--text-muted)' }}> · GPS accuracy {formatDistance(geoCheck.accuracy)}</span>}
+                                    </span>
+                                    <button type="button" onClick={() => checkLocation()} title="Check again" style={{ border: 'none', background: 'none', cursor: 'pointer', color: 'inherit', padding: 0, display: 'flex' }}>
+                                        <RefreshCw size={12} />
+                                    </button>
+                                </div>
+                            )}
 
                             <button
                                 className={`punch-button ${isClockedIn ? 'active' : ''}`}

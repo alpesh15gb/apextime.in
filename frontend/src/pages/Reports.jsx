@@ -5,6 +5,7 @@ import api from '../lib/api';
 import dayjs from 'dayjs';
 import { Download, Printer, Calendar, Clock, MapPin } from 'lucide-react';
 import * as XLSX from 'xlsx';
+import { mediaUrl, absoluteMediaUrl } from '../lib/media';
 
 const LocationCell = ({ location, address, onFetch }) => {
     if (!location || location === '-') return <span>-</span>;
@@ -735,12 +736,218 @@ const MonthlyStatusReport = ({ data, meta }) => {
     );
 };
 
+// Turn URL cells in the given header columns into clickable hyperlinks
+const linkifyColumns = (ws, headers) => {
+    if (!ws['!ref']) return;
+    const range = XLSX.utils.decode_range(ws['!ref']);
+    for (let c = range.s.c; c <= range.e.c; c++) {
+        const head = ws[XLSX.utils.encode_cell({ r: range.s.r, c })];
+        if (!head || !headers.includes(head.v)) continue;
+        for (let r = range.s.r + 1; r <= range.e.r; r++) {
+            const ref = XLSX.utils.encode_cell({ r, c });
+            if (ws[ref]?.v && /^https?:/.test(ws[ref].v)) ws[ref].l = { Target: ws[ref].v };
+        }
+    }
+};
+
+const isMonthlyType = (t) => ['monthly', 'monthly_status', 'apex_monthly', 'performance_report', 'monthly_photo'].includes(t);
+
+// ── Report formats with images ──────────────────────────────────────────
+const statusColor = (status) => {
+    if (status === 'A') return 'red';
+    if (status === 'P' || status === 'WO-P' || status === 'H-P') return 'green';
+    if (status === 'PH') return '#d97706';
+    if (status === 'L' || status === 'OL') return 'purple';
+    if (status === 'WO' || status === 'H') return '#2563eb';
+    return 'inherit';
+};
+
+const geoText = (g) => {
+    if (!g) return '';
+    if (g.status === 'inside') return `Inside ${g.fence_name}`;
+    if (g.status === 'outside') return `Outside ${g.fence_name} (${g.distance_m} m)`;
+    if (g.status === 'exempt') return 'Exempt';
+    if (g.status === 'no_location') return 'No GPS';
+    return '';
+};
+
+const PhotoThumb = ({ src, size = 44, alt = '' }) => {
+    if (!src) return <span style={{ color: '#999', fontSize: 9 }}>-</span>;
+    const url = mediaUrl(src);
+    return (
+        <a href={url} target="_blank" rel="noopener noreferrer">
+            <img src={url} alt={alt} style={{ width: size, height: size, objectFit: 'cover', borderRadius: 4, border: '1px solid #ccc', display: 'block', margin: '0 auto' }} />
+        </a>
+    );
+};
+
+const ReportPhoto = ({ photo, name, size = 48 }) => (
+    photo
+        ? <img src={mediaUrl(photo)} alt={name} style={{ width: size, height: size, objectFit: 'cover', borderRadius: 4, border: '1px solid #999', display: 'block', margin: '0 auto' }} />
+        : <div style={{ width: size, height: size, borderRadius: 4, border: '1px solid #ccc', background: '#f3f4f6', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto', color: '#666', fontWeight: 'bold', fontSize: Math.round(size * 0.4) }}>{(name?.[0] || '?').toUpperCase()}</div>
+);
+
+const cell = { border: '1px solid #000', padding: 4, textAlign: 'center', verticalAlign: 'middle' };
+
+const DailyPhotoReport = ({ data, meta }) => {
+    const { user } = useAuth();
+    const departments = {};
+    data.forEach(emp => {
+        if (!departments[emp.department]) departments[emp.department] = [];
+        departments[emp.department].push(emp);
+    });
+    const stats = { present: 0, absent: 0, leave: 0, wo: 0 };
+    data.forEach(emp => {
+        const s = emp.days[meta.startDate]?.status;
+        if (s === 'P' || s === 'PH' || s === 'WO-P' || s === 'H-P') stats.present++;
+        else if (s === 'A') stats.absent++;
+        else if (s === 'L' || s === 'OL') stats.leave++;
+        else if (s === 'WO' || s === 'H') stats.wo++;
+    });
+    const hasSelfies = data.some(emp => emp.days[meta.startDate]?.inSelfie || emp.days[meta.startDate]?.outSelfie);
+    const cols = hasSelfies ? 12 : 9;
+
+    return (
+        <div className="report-container printable" style={{ background: 'white', color: 'black', padding: '10px', fontSize: '11px' }}>
+            <div style={{ textAlign: 'center', marginBottom: 12 }}>
+                <h2 style={{ margin: 0, fontSize: 18, fontWeight: 'bold', textTransform: 'uppercase' }}>{user?.tenant?.name || 'APEXTIME BUSINESS'}</h2>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 12, fontSize: 10 }}>
+                <div>Report Date : {dayjs(meta.startDate).format('DD/MM/YYYY')}</div>
+                <div style={{ fontWeight: 'bold', fontSize: 14 }}>Daily Attendance Report (with Photos)</div>
+                <div>Print Date : {dayjs().format('DD/MM/YYYY')}</div>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 14, fontWeight: 'bold' }}>
+                <div>Total Employees : {data.length}</div>
+                <div>Present : {stats.present}</div>
+                <div>Absent : {stats.absent}</div>
+                <div>Leave : {stats.leave}</div>
+                <div>Off / Holiday : {stats.wo}</div>
+            </div>
+            <table style={{ width: '100%', borderCollapse: 'collapse', border: '1px solid #000' }}>
+                <thead>
+                    <tr style={{ background: '#eee' }}>
+                        <th style={cell}>Photo</th>
+                        <th style={cell}>Emp.Code</th>
+                        <th style={{ ...cell, textAlign: 'left' }}>Employee</th>
+                        <th style={cell}>Shift</th>
+                        <th style={cell}>In Time</th>
+                        <th style={cell}>Out Time</th>
+                        <th style={cell}>Work Hrs.</th>
+                        <th style={cell}>Late</th>
+                        <th style={cell}>Status</th>
+                        {hasSelfies && <th style={cell}>In Selfie</th>}
+                        {hasSelfies && <th style={cell}>Out Selfie</th>}
+                        {hasSelfies && <th style={cell}>Geo Fence</th>}
+                    </tr>
+                </thead>
+                <tbody>
+                    {Object.entries(departments).map(([deptName, emps]) => (
+                        <Fragment key={deptName}>
+                            <tr style={{ background: '#f5f5f5', fontWeight: 'bold' }}>
+                                <td colSpan={cols} style={{ border: '1px solid #000', padding: '4px 8px' }}>Department : {deptName}</td>
+                            </tr>
+                            {emps.map(emp => {
+                                const day = emp.days[meta.startDate];
+                                const geo = [geoText(day?.inGeofence), geoText(day?.outGeofence)].filter(Boolean);
+                                const outside = day?.inGeofence?.status === 'outside' || day?.outGeofence?.status === 'outside';
+                                return (
+                                    <tr key={emp.id} style={{ breakInside: 'avoid' }}>
+                                        <td style={{ ...cell, width: 56 }}><ReportPhoto photo={emp.photo} name={emp.name} /></td>
+                                        <td style={cell}>{emp.code}</td>
+                                        <td style={{ ...cell, textAlign: 'left' }}>
+                                            <div style={{ fontWeight: 'bold' }}>{emp.name}</div>
+                                            <div style={{ fontSize: 9, color: '#555' }}>{emp.designation}</div>
+                                        </td>
+                                        <td style={cell}>{day?.shift || '-'}</td>
+                                        <td style={cell}>{day?.in || ''}</td>
+                                        <td style={cell}>{day?.out || ''}</td>
+                                        <td style={cell}>{day?.workHrs && day.workHrs !== '00:00' ? day.workHrs : ''}</td>
+                                        <td style={cell}>{day?.late && day.late !== '00:00' ? day.late : ''}</td>
+                                        <td style={{ ...cell, fontWeight: 'bold', color: statusColor(day?.status) }}>
+                                            {day?.status || ''}
+                                            {day?.LeaveType && <div style={{ fontSize: 8, fontWeight: 'normal' }}>{day.LeaveType}</div>}
+                                        </td>
+                                        {hasSelfies && <td style={{ ...cell, width: 54 }}><PhotoThumb src={day?.inSelfie} alt="In selfie" /></td>}
+                                        {hasSelfies && <td style={{ ...cell, width: 54 }}><PhotoThumb src={day?.outSelfie} alt="Out selfie" /></td>}
+                                        {hasSelfies && <td style={{ ...cell, fontSize: 9, color: outside ? 'red' : 'inherit' }}>{geo.length ? geo.join(' / ') : '-'}</td>}
+                                    </tr>
+                                );
+                            })}
+                        </Fragment>
+                    ))}
+                </tbody>
+            </table>
+            <div style={{ marginTop: 16, display: 'flex', justifyContent: 'space-between', fontSize: 10 }}>
+                <div>This Report is Generated Automated by System</div>
+                <div>P = Present, A = Absent, PH = Half Day, WO = Weekly Off, H = Holiday, L = Leave</div>
+            </div>
+        </div>
+    );
+};
+
+const MonthlyPhotoReport = ({ data, meta }) => {
+    const { user } = useAuth();
+    const dayKeys = data.length ? Object.keys(data[0].days).sort() : [];
+    return (
+        <div className="report-container printable" style={{ background: 'white', color: 'black', padding: '10px', fontSize: '10px' }}>
+            <div style={{ textAlign: 'center', marginBottom: 6 }}>
+                <h2 style={{ margin: 0, fontSize: 18, fontWeight: 'bold', textTransform: 'uppercase' }}>{user?.tenant?.name || 'APEXTIME BUSINESS'}</h2>
+                <div style={{ fontWeight: 'bold', fontSize: 13, marginTop: 4 }}>Monthly Attendance Report (with Photos) - {meta.monthName} {meta.year}</div>
+                <div style={{ fontSize: 10 }}>{dayjs(meta.startDate).format('DD/MM/YYYY')} to {dayjs(meta.endDate).format('DD/MM/YYYY')} · Print Date : {dayjs().format('DD/MM/YYYY')}</div>
+            </div>
+            {data.map(emp => {
+                const st = emp.stats || {};
+                return (
+                    <div key={emp.id} className="report-employee-row" style={{ display: 'flex', gap: 10, border: '1px solid #000', padding: 8, marginTop: 8, breakInside: 'avoid' }}>
+                        <div style={{ flexShrink: 0 }}><ReportPhoto photo={emp.photo} name={emp.name} size={72} /></div>
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                                <div>
+                                    <div style={{ fontWeight: 'bold', fontSize: 12 }}>{emp.name}</div>
+                                    <div>E.Code : {emp.code} · {emp.designation} · {emp.department}</div>
+                                </div>
+                                <div style={{ textAlign: 'right' }}>
+                                    <div><b>Present</b> {Number(st.present || 0).toFixed(1)} · <b>Absent</b> {st.absent || 0} · <b>Leave</b> {st.leave || 0} · <b>WO</b> {st.wo || 0} · <b>Holiday</b> {st.hld || 0}</div>
+                                    <div><b>Work</b> {st.totalWorkHrs || '00:00'} · <b>OT</b> {st.totalOtHrs || '00:00'} · <b>Late</b> {st.totalLateHrs || '00:00'}</div>
+                                </div>
+                            </div>
+                            <table style={{ width: '100%', borderCollapse: 'collapse', marginTop: 6, tableLayout: 'fixed' }}>
+                                <tbody>
+                                    <tr>
+                                        {dayKeys.map(k => <td key={k} style={{ border: '1px solid #999', textAlign: 'center', fontSize: 8, background: '#f5f5f5' }}>{dayjs(k).date()}</td>)}
+                                    </tr>
+                                    <tr>
+                                        {dayKeys.map(k => {
+                                            const d = emp.days[k];
+                                            return <td key={k} style={{ border: '1px solid #999', textAlign: 'center', fontSize: 8, fontWeight: 'bold', color: statusColor(d?.status) }}>{d?.status || ''}</td>;
+                                        })}
+                                    </tr>
+                                    <tr>
+                                        {dayKeys.map(k => <td key={k} style={{ border: '1px solid #999', textAlign: 'center', fontSize: 7 }}>{emp.days[k]?.in || ''}</td>)}
+                                    </tr>
+                                    <tr>
+                                        {dayKeys.map(k => <td key={k} style={{ border: '1px solid #999', textAlign: 'center', fontSize: 7 }}>{emp.days[k]?.out || ''}</td>)}
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                );
+            })}
+            <div style={{ marginTop: 12, fontSize: 9 }}>Rows per employee: date, status, in time, out time. P = Present, A = Absent, PH = Half Day, WO = Weekly Off, H = Holiday, L = Leave</div>
+        </div>
+    );
+};
+
 export default function Reports() {
     const location = useLocation();
     const [activeTab, setActiveTab] = useState('performance');
     
     // Determine report type from URL
     const getInitialReportType = () => {
+        if (location.pathname.includes('/daily-photo')) return 'daily_photo';
+        if (location.pathname.includes('/monthly-photo')) return 'monthly_photo';
         if (location.pathname.includes('/daily')) return 'daily';
         if (location.pathname.includes('/weekly')) return 'weekly';
         if (location.pathname.includes('/monthly-status')) return 'monthly_status';
@@ -793,10 +1000,10 @@ export default function Reports() {
         let endpoint = '/reports/grid';
         let params = {};
 
-        if (reportType === 'monthly' || reportType === 'monthly_status' || reportType === 'apex_monthly' || reportType === 'performance_report') {
+        if (isMonthlyType(reportType)) {
             endpoint = '/reports/monthly';
             params = { month, year };
-        } else if (reportType === 'daily') {
+        } else if (reportType === 'daily' || reportType === 'daily_photo') {
             params = { startDate: selectedDate, endDate: selectedDate };
         } else if (reportType === 'weekly') {
             const start = dayjs(selectedDate).startOf('week');
@@ -852,6 +1059,63 @@ export default function Reports() {
 
     const exportGridExcel = () => {
         if (!gridData || !gridData.data) return;
+        const deptSuffixPhoto = departmentId ? `_${departments.find(d => d.id == departmentId)?.name || departmentId}` : '';
+
+        // Photo formats: Excel can't embed pictures with this library, so add clickable photo links
+        if (reportType === 'daily_photo') {
+            const day = gridData.meta.startDate;
+            const rows = gridData.data.map(emp => {
+                const d = emp.days[day] || {};
+                return {
+                    'Emp.Code': emp.code,
+                    'Employee': emp.name,
+                    'Designation': emp.designation,
+                    'Department': emp.department,
+                    'Shift': d.shift || '',
+                    'In Time': d.in || '',
+                    'Out Time': d.out || '',
+                    'Work Hrs': d.workHrs || '',
+                    'Late': d.late && d.late !== '00:00' ? d.late : '',
+                    'Status': d.status || '',
+                    'Geo Fence (In)': geoText(d.inGeofence),
+                    'Geo Fence (Out)': geoText(d.outGeofence),
+                    'Photo': absoluteMediaUrl(emp.photo) || '',
+                    'In Selfie': absoluteMediaUrl(d.inSelfie) || '',
+                    'Out Selfie': absoluteMediaUrl(d.outSelfie) || '',
+                };
+            });
+            const ws = XLSX.utils.json_to_sheet(rows);
+            linkifyColumns(ws, ['Photo', 'In Selfie', 'Out Selfie']);
+            ws['!cols'] = [{ wch: 10 }, { wch: 22 }, { wch: 16 }, { wch: 16 }, { wch: 8 }, { wch: 8 }, { wch: 8 }, { wch: 8 }, { wch: 6 }, { wch: 8 }, { wch: 24 }, { wch: 24 }, { wch: 40 }, { wch: 40 }, { wch: 40 }];
+            const wb = XLSX.utils.book_new();
+            XLSX.utils.book_append_sheet(wb, ws, 'Daily with Photos');
+            XLSX.writeFile(wb, `Daily_Photo_Report_${day}${deptSuffixPhoto}.xlsx`);
+            return;
+        }
+        if (reportType === 'monthly_photo') {
+            const rows = gridData.data.map(emp => ({
+                'Emp.Code': emp.code,
+                'Employee': emp.name,
+                'Designation': emp.designation,
+                'Department': emp.department,
+                'Present': emp.stats?.present ?? 0,
+                'Absent': emp.stats?.absent ?? 0,
+                'Leave': emp.stats?.leave ?? 0,
+                'Weekly Off': emp.stats?.wo ?? 0,
+                'Holiday': emp.stats?.hld ?? 0,
+                'Work Hrs': emp.stats?.totalWorkHrs || '00:00',
+                'OT Hrs': emp.stats?.totalOtHrs || '00:00',
+                'Late Hrs': emp.stats?.totalLateHrs || '00:00',
+                'Photo': absoluteMediaUrl(emp.photo) || '',
+            }));
+            const ws = XLSX.utils.json_to_sheet(rows);
+            linkifyColumns(ws, ['Photo']);
+            ws['!cols'] = [{ wch: 10 }, { wch: 22 }, { wch: 16 }, { wch: 16 }, { wch: 8 }, { wch: 8 }, { wch: 8 }, { wch: 10 }, { wch: 8 }, { wch: 9 }, { wch: 9 }, { wch: 9 }, { wch: 40 }];
+            const wb = XLSX.utils.book_new();
+            XLSX.utils.book_append_sheet(wb, ws, 'Monthly with Photos');
+            XLSX.writeFile(wb, `Monthly_Photo_Report_${gridData.meta.startDate}${deptSuffixPhoto}.xlsx`);
+            return;
+        }
 
         if (reportType === 'performance_report') {
             const aoa = [];
@@ -970,8 +1234,15 @@ export default function Reports() {
 
     const exportApprovalsExcel = () => {
         if (!approvalData) return;
-        const exportData = approvalData.map(d => ({ ...d, location: addresses[d.id] || d.location }));
+        const exportData = approvalData.map(({ geofenceStatus, outGeofenceStatus, ...d }) => ({
+            ...d,
+            location: addresses[d.id] || d.location,
+            photoUrl: absoluteMediaUrl(d.photoUrl) || '',
+            outPhotoUrl: absoluteMediaUrl(d.outPhotoUrl) || '',
+            employeePhoto: absoluteMediaUrl(d.employeePhoto) || '',
+        }));
         const ws = XLSX.utils.json_to_sheet(exportData);
+        linkifyColumns(ws, ['photoUrl', 'outPhotoUrl', 'employeePhoto']);
         ws['!cols'] = [{ wch: 12 }, { wch: 20 }, { wch: 10 }, { wch: 15 }, { wch: 8 }, { wch: 8 }, { wch: 20 }, { wch: 15 }, { wch: 15 }, { wch: 20 }, { wch: 25 }];
         const wb = XLSX.utils.book_new();
         XLSX.utils.book_append_sheet(wb, ws, "Approvals");
@@ -1008,9 +1279,11 @@ export default function Reports() {
                                     <option value="monthly_status">Monthly Status</option>
                                     <option value="apex_monthly">Apex Monthly</option>
                                     <option value="performance_report">Performance Report</option>
+                                    <option value="daily_photo">Daily (with photos)</option>
+                                    <option value="monthly_photo">Monthly (with photos)</option>
                                 </select>
 
-                                {(reportType === 'monthly' || reportType === 'monthly_status' || reportType === 'apex_monthly' || reportType === 'performance_report') ? (
+                                {isMonthlyType(reportType) ? (
                                     <>
                                         <select value={month} onChange={e => setMonth(e.target.value)} className="form-input" style={{ width: 140 }}>
                                             {Array.from({ length: 12 }, (_, i) => (
@@ -1064,6 +1337,8 @@ export default function Reports() {
                     {reportType === 'monthly_status' && <MonthlyStatusReport data={gridData.data} meta={gridData.meta} />}
                     {reportType === 'apex_monthly' && <ApexReportMonthly data={gridData.data} meta={gridData.meta} />}
                     {reportType === 'performance_report' && <PerformanceReport data={gridData.data} meta={gridData.meta} />}
+                    {reportType === 'daily_photo' && <DailyPhotoReport data={gridData.data} meta={gridData.meta} />}
+                    {reportType === 'monthly_photo' && <MonthlyPhotoReport data={gridData.data} meta={gridData.meta} />}
                 </>
             )}
 
@@ -1078,9 +1353,12 @@ export default function Reports() {
                         <thead>
                             <tr style={{ background: '#eee', borderBottom: '2px solid #000' }}>
                                 <th style={{ padding: 8, textAlign: 'left', border: '1px solid #ccc' }}>Date</th>
+                                <th style={{ padding: 8, textAlign: 'center', border: '1px solid #ccc' }}>Photo</th>
                                 <th style={{ padding: 8, textAlign: 'left', border: '1px solid #ccc' }}>Employee</th>
                                 <th style={{ padding: 8, textAlign: 'left', border: '1px solid #ccc' }}>Time (In/Out)</th>
+                                <th style={{ padding: 8, textAlign: 'center', border: '1px solid #ccc' }}>Selfies (In/Out)</th>
                                 <th style={{ padding: 8, textAlign: 'left', border: '1px solid #ccc', width: 150 }}>Location</th>
+                                <th style={{ padding: 8, textAlign: 'left', border: '1px solid #ccc' }}>Geo Fence</th>
                                 <th style={{ padding: 8, textAlign: 'left', border: '1px solid #ccc' }}>Status</th>
                                 <th style={{ padding: 8, textAlign: 'left', border: '1px solid #ccc' }}>Remarks</th>
                             </tr>
@@ -1089,13 +1367,25 @@ export default function Reports() {
                             {approvalData.map(row => (
                                 <tr key={row.id}>
                                     <td style={{ padding: 6, border: '1px solid #ccc' }}>{row.date}</td>
+                                    <td style={{ padding: 6, border: '1px solid #ccc', width: 48 }}><ReportPhoto photo={row.employeePhoto} name={row.employeeName} size={36} /></td>
                                     <td style={{ padding: 6, border: '1px solid #ccc' }}>
                                         <div style={{ fontWeight: 'bold' }}>{row.employeeName}</div>
                                         <div style={{ fontSize: 9, color: 'gray' }}>{row.employeeCode}</div>
                                     </td>
                                     <td style={{ padding: 6, border: '1px solid #ccc' }}>{row.inTime} - {row.outTime}</td>
+                                    <td style={{ padding: 6, border: '1px solid #ccc' }}>
+                                        <div style={{ display: 'flex', gap: 4, justifyContent: 'center' }}>
+                                            <PhotoThumb src={row.photoUrl} size={36} alt="In selfie" />
+                                            {row.outPhotoUrl && <PhotoThumb src={row.outPhotoUrl} size={36} alt="Out selfie" />}
+                                        </div>
+                                    </td>
                                     <td style={{ padding: 6, border: '1px solid #ccc', fontSize: 9 }}>
                                         <LocationCell location={row.location} address={addresses[row.id]} onFetch={(lat, lng) => fetchOneAddress(row.id, lat, lng)} />
+                                    </td>
+                                    <td style={{ padding: 6, border: '1px solid #ccc', fontSize: 9, color: row.geofenceStatus === 'outside' || row.outGeofenceStatus === 'outside' ? 'red' : 'inherit' }}>
+                                        {row.geofence !== '-' ? row.geofence : ''}
+                                        {row.outGeofence && row.outGeofence !== '-' && <div>Out: {row.outGeofence}</div>}
+                                        {row.geofence === '-' && (!row.outGeofence || row.outGeofence === '-') && '-'}
                                     </td>
                                     <td style={{ padding: 6, border: '1px solid #ccc' }}>
                                         <span style={{ fontWeight: 'bold', color: row.status === 'approved' ? 'green' : row.status === 'rejected' ? 'red' : 'orange' }}>{row.status.toUpperCase()}</span>
