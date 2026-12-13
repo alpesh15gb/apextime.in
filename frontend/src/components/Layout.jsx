@@ -2,7 +2,7 @@ import { Outlet, NavLink, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import {
     LayoutDashboard, Users, Building2, Clock, CheckCircle2,
-    CalendarOff, Megaphone, HardDrive, LogOut, Settings, FileText, Briefcase, Calendar
+    CalendarOff, Megaphone, HardDrive, LogOut, Settings, FileText, Briefcase, Calendar, MapPin
 } from 'lucide-react';
 import dayjs from 'dayjs';
 
@@ -33,6 +33,7 @@ export default function Layout() {
                 { to: '/work-shifts', icon: <Clock />, label: 'Work Shifts' },
                 { to: '/attendance', icon: <Clock />, label: 'Timesheets' },
                 { to: '/approvals', icon: <CheckCircle2 />, label: 'Approvals' },
+                { to: '/geo-fences', icon: <MapPin />, label: 'Geo Fences' },
                 { to: '/leave-requests', icon: <CalendarOff />, label: 'Leave Requests' },
                 { to: '/reports', icon: <FileText />, label: 'Reports' },
                 { to: '/reports/daily', icon: <FileText size={14} />, label: 'Daily Report', isSub: true },
@@ -41,6 +42,8 @@ export default function Layout() {
                 { to: '/reports/monthly-status', icon: <FileText size={14} />, label: 'Monthly Status', isSub: true },
                 { to: '/reports/apex-monthly', icon: <FileText size={14} />, label: 'Apex Monthly', isSub: true },
                 { to: '/reports/performance-report', icon: <FileText size={14} />, label: 'Performance Report', isSub: true },
+                { to: '/reports/daily-photo', icon: <FileText size={14} />, label: 'Daily (with photos)', isSub: true },
+                { to: '/reports/monthly-photo', icon: <FileText size={14} />, label: 'Monthly (with photos)', isSub: true },
             ]
         },
         {

@@ -6,6 +6,8 @@ const prisma = require('../lib/prisma');
 const { requireRole } = require('../middleware/auth');
 const dayjs = require('dayjs');
 const time = require('../lib/time');
+const geo = require('../lib/geoFence');
+const fs = require('fs');
 
 // Multer config for selfie uploads
 const storage = multer.diskStorage({
@@ -100,12 +102,15 @@ router.get('/pending', requireRole('admin', 'super_admin'), async (req, res, nex
             inAt: t.inAt,
             outAt: t.outAt,
             source: t.source,
+            employeePhoto: t.employee.contact.photo,
             photoUrl: t.meta?.in?.photo_url || t.meta?.photo_url,
             latitude: t.meta?.in?.latitude || t.meta?.latitude,
             longitude: t.meta?.in?.longitude || t.meta?.longitude,
+            geofence: t.meta?.in?.geofence || null,
             outPhotoUrl: t.meta?.out?.photo_url,
             outLatitude: t.meta?.out?.latitude,
             outLongitude: t.meta?.out?.longitude,
+            outGeofence: t.meta?.out?.geofence || null,
             createdAt: t.createdAt,
         })));
     } catch (error) { next(error); }
@@ -114,9 +119,11 @@ router.get('/pending', requireRole('admin', 'super_admin'), async (req, res, nex
 // POST /api/attendance/punch - Mobile punch (with selfie + GPS)
 router.post('/punch', upload.single('photo'), async (req, res, next) => {
     try {
-        const { latitude, longitude } = req.body;
+        const { latitude, longitude, accuracy } = req.body;
+        const discardUpload = () => { if (req.file?.path) fs.unlink(req.file.path, () => { }); };
 
         if (!req.user.employee) {
+            discardUpload();
             return res.status(400).json({ error: 'No employee profile linked to this user' });
         }
 
@@ -124,6 +131,22 @@ router.post('/punch', upload.single('photo'), async (req, res, next) => {
         const now = time.now(); // IST-aware "now"
         const todayStr = now.format('YYYY-MM-DD');
         const photoUrl = req.file ? `/uploads/punches/${req.file.filename}` : null;
+
+        // Geo fence check
+        const geoResult = await geo.evaluatePunchLocation({ tenantId: req.tenantId, employee, latitude, longitude });
+        if (!geoResult.allowed) {
+            discardUpload();
+            return res.status(403).json({ error: geoResult.message, code: 'OUTSIDE_GEOFENCE', geofence: geo.toMeta(geoResult) });
+        }
+        const coords = geo.parseCoords(latitude, longitude);
+        const location = {
+            photo_url: photoUrl,
+            latitude: coords ? coords.lat : null,
+            longitude: coords ? coords.lng : null,
+            accuracy: Number.isFinite(parseFloat(accuracy)) ? Math.round(parseFloat(accuracy)) : null,
+            ip: req.ip,
+            geofence: geo.toMeta(geoResult),
+        };
 
         // Find existing open timesheet for today
         const existingTimesheet = await prisma.timesheet.findFirst({
@@ -142,6 +165,7 @@ router.post('/punch', upload.single('photo'), async (req, res, next) => {
             // Clock OUT
             const inAt = dayjs(existingTimesheet.inAt);
             if (now.diff(inAt, 'minute') < 2) {
+                discardUpload();
                 return res.status(400).json({ error: 'Minimum 2 minutes between clock in and out' });
             }
 
@@ -151,7 +175,7 @@ router.post('/punch', upload.single('photo'), async (req, res, next) => {
                     outAt: now.toDate(),
                     meta: {
                         ...existingTimesheet.meta,
-                        out: { photo_url: photoUrl, latitude: parseFloat(latitude), longitude: parseFloat(longitude), ip: req.ip },
+                        out: location,
                     },
                 },
             });
@@ -166,7 +190,7 @@ router.post('/punch', upload.single('photo'), async (req, res, next) => {
                     source: 'mobile',
                     status: 'pending', // Needs admin approval
                     meta: {
-                        in: { photo_url: photoUrl, latitude: parseFloat(latitude), longitude: parseFloat(longitude), ip: req.ip },
+                        in: location,
                     },
                 },
             });
@@ -175,6 +199,7 @@ router.post('/punch', upload.single('photo'), async (req, res, next) => {
         res.json({
             message: existingTimesheet ? 'Clocked out successfully' : 'Clocked in successfully - pending approval',
             type: existingTimesheet ? 'clock_out' : 'clock_in',
+            geofence: geo.toMeta(geoResult),
             timesheet: {
                 id: timesheet.id,
                 date: timesheet.date,

@@ -45,6 +45,7 @@ model Tenant {
   compOffs           CompOff[]
   permissionEntries  PermissionEntry[]
   monthlyBalances    MonthlyBalance[]
+  geoFences          GeoFence[]
 
   @@map("tenants")
 }
@@ -164,6 +165,7 @@ model Employee {
   category      String    @default("confirmed") // confirmed, probation, contract
   leaveStartMonth Int?    @map("leave_start_month")
   status        String    @default("active") // active, inactive, terminated
+  geoFenceExempt Boolean  @default(false) @map("geo_fence_exempt") // field staff: punch from anywhere
   config        Json?     @default("{}")
   meta          Json?     @default("{}")
   createdAt     DateTime  @default(now()) @map("created_at")
@@ -183,6 +185,7 @@ model Employee {
   compOffs             CompOff[]
   permissionEntries    PermissionEntry[]
   monthlyBalances      MonthlyBalance[]
+  geoFences            EmployeeGeoFence[]
 
   @@unique([tenantId, employeeCode])
   @@map("employees")
@@ -326,6 +329,44 @@ model Timesheet {
 
   @@index([tenantId, employeeId, date])
   @@map("timesheets")
+}
+
+// ─────────────────────────────────────────────
+// GEO FENCING (mobile / portal punches)
+// ─────────────────────────────────────────────
+
+// A site employees may punch from. Enforcement mode lives in tenant.config.geoFence.mode
+// (block | flag | off). Employees with no assigned fences may punch at any active fence.
+model GeoFence {
+  id        Int      @id @default(autoincrement())
+  uuid      String   @unique @default(uuid())
+  tenantId  Int      @map("tenant_id")
+  name      String
+  address   String?
+  latitude  Float
+  longitude Float
+  radius    Int      @default(200) // metres
+  status    String   @default("active") // active, inactive
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  tenant    Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  employees EmployeeGeoFence[]
+
+  @@index([tenantId])
+  @@map("geo_fences")
+}
+
+model EmployeeGeoFence {
+  employeeId Int      @map("employee_id")
+  geoFenceId Int      @map("geo_fence_id")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  geoFence GeoFence @relation(fields: [geoFenceId], references: [id], onDelete: Cascade)
+
+  @@id([employeeId, geoFenceId])
+  @@map("employee_geo_fences")
 }
 
 model AttendanceType {

@@ -16,6 +16,7 @@ import Tenants from './pages/Tenants';
 import Reports from './pages/Reports';
 import WorkShifts from './pages/WorkShifts';
 import CompOff from './pages/CompOff';
+import GeoFences from './pages/GeoFences';
 import './index.css';
 
 function ProtectedRoute({ children, adminOnly }) {
@@ -52,6 +53,9 @@ function AppRoutes() {
         <Route path="reports/monthly-status" element={<Reports />} />
         <Route path="reports/apex-monthly" element={<Reports />} />
         <Route path="reports/performance-report" element={<Reports />} />
+        <Route path="reports/daily-photo" element={<Reports />} />
+        <Route path="reports/monthly-photo" element={<Reports />} />
+        <Route path="geo-fences" element={<GeoFences />} />
         <Route path="compoff" element={<CompOff />} />
         <Route path="tenants" element={<Tenants />} />
       </Route>

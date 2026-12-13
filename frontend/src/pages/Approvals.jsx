@@ -2,6 +2,8 @@ import { useState, useEffect } from 'react';
 import api from '../lib/api';
 import { fmtIST, fmtDateUTC, fmtDateTimeIST } from '../lib/time';
 import { CheckCircle2, XCircle, MapPin, Camera } from 'lucide-react';
+import EmployeeAvatar from '../components/EmployeeAvatar';
+import GeoFenceBadge from '../components/GeoFenceBadge';
 
 const LocationAddress = ({ lat, lng }) => {
     const [addr, setAddr] = useState('Locating...');
@@ -110,7 +112,9 @@ export default function Approvals() {
             {pending.map(t => (
                 <div className="approval-card" key={t.uuid}>
                     <div className="approval-header">
-                        <div className="approval-avatar">{t.employeeName?.[0]}</div>
+                        {t.employeePhoto
+                            ? <EmployeeAvatar photo={t.employeePhoto} name={t.employeeName} size={40} />
+                            : <div className="approval-avatar">{t.employeeName?.[0]}</div>}
                         <div className="approval-info">
                             <h4>{t.employeeName}</h4>
                             <p>{t.employeeCode} • {t.department}</p>
@@ -137,10 +141,17 @@ export default function Approvals() {
                     {t.source === 'mobile' && (
                         <div style={{ marginTop: '12px', paddingTop: '12px', borderTop: '1px solid var(--border-light)' }}>
                             <div style={{ display: 'flex', gap: '20px', flexWrap: 'wrap' }}>
+                                {t.employeePhoto && (
+                                    <div>
+                                        <div style={{ fontSize: '11px', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '8px' }}>PROFILE PHOTO</div>
+                                        <EmployeeAvatar photo={t.employeePhoto} name={t.employeeName} size={120} square style={{ borderRadius: 8, border: '1px solid var(--border)' }} />
+                                    </div>
+                                )}
                                 {/* IN Evidence */}
                                 <div>
                                     <div style={{ fontSize: '11px', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '8px' }}>PUNCH IN SELFIE</div>
                                     <PhotoWithLocation photoUrl={t.photoUrl} lat={t.latitude} lng={t.longitude} time={t.inAt || t.createdAt} label="In Selfie" />
+                                    <div style={{ marginTop: 6 }}><GeoFenceBadge geofence={t.geofence} /></div>
                                 </div>
 
                                 {/* OUT Evidence */}
@@ -148,6 +159,7 @@ export default function Approvals() {
                                     <div>
                                         <div style={{ fontSize: '11px', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '8px' }}>PUNCH OUT SELFIE</div>
                                         <PhotoWithLocation photoUrl={t.outPhotoUrl} lat={t.outLatitude} lng={t.outLongitude} time={t.outAt} label="Out Selfie" />
+                                        <div style={{ marginTop: 6 }}><GeoFenceBadge geofence={t.outGeofence} /></div>
                                     </div>
                                 )}
                             </div>
