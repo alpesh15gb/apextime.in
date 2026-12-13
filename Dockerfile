@@ -11,6 +11,8 @@ COPY prisma ./prisma
 RUN npx prisma generate
 
 COPY . .
+# Regenerate after copying the source so the client always matches prisma/schema.prisma
+RUN npx prisma generate
 
 # Expose backend port
 EXPOSE 5003
