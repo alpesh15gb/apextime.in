@@ -13,6 +13,7 @@ export default function Employees() {
     const [departments, setDepartments] = useState([]);
     const [designations, setDesignations] = useState([]);
     const [loading, setLoading] = useState(true);
+    const [loadError, setLoadError] = useState('');
     const [search, setSearch] = useState('');
     const [showModal, setShowModal] = useState(false);
     const [editItem, setEditItem] = useState(null);
@@ -36,8 +37,12 @@ export default function Employees() {
             setDepartments(deptRes.data || []);
             setDesignations(desigRes.data || []);
             setGeoFences(geoRes.data || []);
+            setLoadError('');
             setLoading(false);
-        }).catch(() => setLoading(false));
+        }).catch((err) => {
+            setLoadError(err.response?.data?.error || err.response?.data?.message || 'Could not load employees. Please try again.');
+            setLoading(false);
+        });
     };
 
     useEffect(() => { loadData(); }, [search]);
@@ -193,7 +198,7 @@ export default function Employees() {
                                 </td>
                             </tr>
                         ))}
-                        {employees.length === 0 && <tr><td colSpan="8" style={{ textAlign: 'center', padding: '40px', color: 'var(--text-muted)' }}>No employees found</td></tr>}
+                        {employees.length === 0 && <tr><td colSpan="8" style={{ textAlign: 'center', padding: '40px', color: loadError ? 'var(--danger, #ef4444)' : 'var(--text-muted)' }}>{loadError || (loading ? 'Loading...' : 'No employees found')}</td></tr>}
                     </tbody>
                 </table>
             </div>

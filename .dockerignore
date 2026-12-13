@@ -1,0 +1,11 @@
+# Keep host-only files out of the backend image.
+# node_modules must come from `npm ci` + `prisma generate` inside the image;
+# a host copy would overwrite the generated Prisma client with a stale one.
+node_modules
+frontend
+uploads
+backups
+scratch
+.git
+.env
+*.log
